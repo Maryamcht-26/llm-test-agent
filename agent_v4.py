@@ -1,0 +1,236 @@
+import csv
+import re
+import subprocess
+from pathlib import Path
+
+from llm import demander_au_llm
+
+PROJET = Path("projet-cible")
+FICHIER_SOURCE = PROJET / "src/main/java/com/exemple/Calculatrice.java"
+FICHIER_TEST = PROJET / "src/test/java/com/exemple/CalculatriceTest.java"
+RAPPORT_JACOCO = PROJET / "target/site/jacoco/jacoco.csv"
+RAPPORT_PIT = PROJET / "target/pit-reports/mutations.csv"
+
+MAX_TENTATIVES = 3       # essais pour obtenir des tests qui passent
+MAX_AMELIORATIONS = 2    # essais pour tuer les mutants survivants
+
+# Explication de chaque type de faux bug, pour aider l'IA
+EXPLICATIONS = {
+    "ConditionalsBoundaryMutator": "une limite a été déplacée (< devient <=, > devient >=)",
+    "NegateConditionalsMutator": "une condition a été inversée (== devient !=)",
+    "MathMutator": "une opération a été changée (+ devient -, / devient *)",
+    "PrimitiveReturnsMutator": "la méthode renvoie 0 au lieu du vrai résultat",
+    "EmptyObjectReturnValsMutator": "la méthode renvoie une valeur vide",
+}
+
+
+# ================= OUTILS (déjà vus) =================
+
+def extraire_code(reponse):
+    trouve = re.search(r"```(?:java)?\s*\n(.*?)```", reponse, re.DOTALL)
+    if trouve:
+        return trouve.group(1).strip()
+    return reponse.strip()
+
+
+def lancer_tests():
+    resultat = subprocess.run(
+        ["cmd", "/c", "mvnw.cmd", "clean", "test"],
+        cwd=PROJET, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    return resultat.returncode == 0, resultat.stdout
+
+
+def extraire_erreurs(sortie):
+    lignes = [ligne for ligne in sortie.splitlines() if "[ERROR]" in ligne]
+    return "\n".join(lignes[:40])
+
+
+def lancer_pit():
+    resultat = subprocess.run(
+        ["cmd", "/c", "mvnw.cmd", "test-compile",
+         "org.pitest:pitest-maven:mutationCoverage"],
+        cwd=PROJET, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    return resultat.returncode == 0
+
+
+def lire_couverture(nom_classe):
+    with open(RAPPORT_JACOCO, encoding="utf-8") as fichier:
+        for ligne in csv.DictReader(fichier):
+            if ligne["CLASS"] == nom_classe:
+                l_ok, l_ko = int(ligne["LINE_COVERED"]), int(ligne["LINE_MISSED"])
+                b_ok, b_ko = int(ligne["BRANCH_COVERED"]), int(ligne["BRANCH_MISSED"])
+                pct_lignes = 100 * l_ok / (l_ok + l_ko)
+                pct_branches = 100.0 if b_ok + b_ko == 0 else 100 * b_ok / (b_ok + b_ko)
+                return pct_lignes, pct_branches
+    return 0.0, 0.0
+
+
+def lire_mutations():
+    total, tues, survivants = 0, 0, []
+    with open(RAPPORT_PIT, encoding="utf-8") as fichier:
+        for colonnes in csv.reader(fichier):
+            total += 1
+            if colonnes[5] in ("KILLED", "TIMED_OUT", "MEMORY_ERROR"):
+                tues += 1
+            else:
+                survivants.append({
+                    "type": colonnes[2].split(".")[-1],
+                    "methode": colonnes[3],
+                    "ligne": colonnes[4],
+                    "statut": colonnes[5],
+                })
+    if total == 0:
+        return 100.0, []
+    return 100 * tues / total, survivants
+
+
+# ================= LES PROMPTS =================
+
+def prompt_generation(code_source):
+    return f"""Écris des tests JUnit 5 pour cette classe Java.
+Le test doit commencer par : package com.exemple;
+La classe de test doit s'appeler CalculatriceTest.
+Réponds uniquement avec le code Java.
+
+{code_source}"""
+
+
+def prompt_correction(code_source, code_test, erreurs):
+    return f"""Tes tests JUnit 5 échouent. Corrige-les.
+
+Règles :
+- Ne modifie PAS la classe testée : elle est la référence.
+- Si un test attend une mauvaise valeur, corrige la valeur attendue.
+- Garde : package com.exemple; et le nom CalculatriceTest.
+- Réponds uniquement avec le code Java complet corrigé.
+
+Classe testée :
+{code_source}
+
+Tes tests actuels :
+{code_test}
+
+Erreurs Maven :
+{erreurs}"""
+
+
+def prompt_amelioration(code_source, code_test, survivants):
+    liste = "\n".join(
+        f"- méthode {s['methode']}(), ligne {s['ligne']} : "
+        f"{EXPLICATIONS.get(s['type'], s['type'])}"
+        for s in survivants
+    )
+    return f"""Tes tests JUnit 5 passent, mais ils ne détectent pas ces faux bugs
+(mutation testing avec PIT) :
+
+{liste}
+
+Ajoute des tests qui échoueraient si ces changements étaient faits dans le code.
+Pense aux valeurs limites exactes.
+
+Règles :
+- Ne supprime AUCUN test existant, ajoute seulement.
+- Ne modifie PAS la classe testée.
+- Garde : package com.exemple; et le nom CalculatriceTest.
+- Réponds uniquement avec le code Java complet.
+
+Classe testée :
+{code_source}
+
+Tes tests actuels :
+{code_test}"""
+
+
+# ================= LES GRANDES ÉTAPES =================
+
+def generer_tests_qui_passent(code_source):
+    """Étape 1 : la boucle de correction. Renvoie le code du test, ou None."""
+    prompt = prompt_generation(code_source)
+    for tentative in range(1, MAX_TENTATIVES + 1):
+        print(f"\n--- Tentative {tentative}/{MAX_TENTATIVES} ---")
+        code_test = extraire_code(demander_au_llm(prompt))
+        FICHIER_TEST.write_text(code_test, encoding="utf-8")
+        succes, sortie = lancer_tests()
+        if succes:
+            print(f"✅ Les tests passent (tentative {tentative})")
+            return code_test
+        erreurs = extraire_erreurs(sortie)
+        print("❌ Échec. Erreurs envoyées à l'IA :")
+        print(erreurs)
+        prompt = prompt_correction(code_source, code_test, erreurs)
+    return None
+
+
+def mesurer():
+    """Étape 2 : couverture (JaCoCo) + mutation (PIT). Renvoie un dictionnaire, ou None."""
+    lignes, branches = lire_couverture("Calculatrice")
+    print("🧬 Lancement de PIT...")
+    if not lancer_pit():
+        return None
+    score, survivants = lire_mutations()
+    return {"lignes": lignes, "branches": branches,
+            "score": score, "survivants": survivants}
+
+
+def afficher(mesure):
+    print(f"📊 Lignes : {mesure['lignes']:.0f} %  |  Branches : {mesure['branches']:.0f} %")
+    print(f"🧬 Score de mutation : {mesure['score']:.0f} %")
+    for s in mesure["survivants"]:
+        print(f"   ⚠️ {s['statut']} : {s['type']} dans {s['methode']}(), ligne {s['ligne']}")
+
+
+# ================= LE PROGRAMME PRINCIPAL =================
+
+code_source = FICHIER_SOURCE.read_text(encoding="utf-8")
+
+# Étape 1 : des tests qui passent
+code_test = generer_tests_qui_passent(code_source)
+if code_test is None:
+    print(f"\n🛑 Abandon : toujours en échec après {MAX_TENTATIVES} tentatives.")
+    raise SystemExit
+
+# Étape 2 : première mesure
+print("\n📏 Mesure de la qualité...")
+mesure = mesurer()
+if mesure is None:
+    print("⚠️ PIT n'a pas pu s'exécuter.")
+    raise SystemExit
+afficher(mesure)
+score_initial = mesure["score"]
+
+# Étape 3 : la boucle d'amélioration
+for essai in range(1, MAX_AMELIORATIONS + 1):
+    if not mesure["survivants"]:
+        print("\n🎯 Aucun mutant survivant : rien à améliorer.")
+        break
+
+    print(f"\n--- Amélioration {essai}/{MAX_AMELIORATIONS} ---")
+    prompt = prompt_amelioration(code_source, code_test, mesure["survivants"])
+    nouveau_test = extraire_code(demander_au_llm(prompt))
+    FICHIER_TEST.write_text(nouveau_test, encoding="utf-8")
+
+    succes, _ = lancer_tests()
+    if not succes:
+        print("❌ Les nouveaux tests échouent : on garde les anciens.")
+        FICHIER_TEST.write_text(code_test, encoding="utf-8")
+        continue
+
+    nouvelle_mesure = mesurer()
+    if nouvelle_mesure is None:
+        print("⚠️ PIT n'a pas pu s'exécuter : on garde les anciens tests.")
+        FICHIER_TEST.write_text(code_test, encoding="utf-8")
+        continue
+    afficher(nouvelle_mesure)
+
+    if nouvelle_mesure["score"] > mesure["score"]:
+        print("👍 Meilleur score : on garde les nouveaux tests.")
+        code_test, mesure = nouveau_test, nouvelle_mesure
+    else:
+        print("👎 Pas mieux : on remet les anciens tests.")
+        FICHIER_TEST.write_text(code_test, encoding="utf-8")
+
+print(f"\n🏁 Score de mutation : {score_initial:.0f} % → {mesure['score']:.0f} %")
