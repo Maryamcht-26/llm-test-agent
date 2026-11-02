@@ -60,12 +60,6 @@
         </dependency>
     </dependencies>
     <configuration>
-        <targetClasses>
-            <param>com.exemple.*</param>
-        </targetClasses>
-        <targetTests>
-            <param>com.exemple.*</param>
-        </targetTests>
         <outputFormats>
             <param>HTML</param>
             <param>CSV</param>
