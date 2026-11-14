@@ -47,14 +47,27 @@ def extraire_code(reponse):
     return reponse.strip()
 
 
+SIGNES_ERREUR_DE_TESTS = ("COMPILATION ERROR", "Compilation failure",
+                          "There are test failures", "Tests run:")
+
+
+def panne_environnement(sortie):
+    """Vrai si Maven a échoué pour une raison qui ne vient pas des tests."""
+    return not any(signe in sortie for signe in SIGNES_ERREUR_DE_TESTS)
+
 def lancer_tests():
     resultat = subprocess.run(
         ["cmd", "/c", "mvnw.cmd", "clean", "test"],
         cwd=PROJET, capture_output=True,
         text=True, encoding="utf-8", errors="replace",
     )
-    return resultat.returncode == 0, resultat.stdout
-
+    succes = resultat.returncode == 0
+    if not succes and panne_environnement(resultat.stdout):
+        print("\n🛑 Panne de l'environnement (pas une erreur dans les tests) :")
+        print(extraire_erreurs(resultat.stdout))
+        print("On arrête : l'IA ne peut pas corriger ça.")
+        raise SystemExit(1)
+    return succes, resultat.stdout
 
 def extraire_erreurs(sortie):
     lignes = [ligne for ligne in sortie.splitlines() if "[ERROR]" in ligne]
