@@ -103,14 +103,20 @@ def lire_mutations():
         return 100.0, []
     return 100 * tues / total, survivants
 
-
+def trouver_dependances():
+    """Code des classes du même dossier que la classe testée, si elle les utilise."""
+    morceaux = []
+    for fichier in FICHIER_SOURCE.parent.glob("*.java"):
+        if fichier != FICHIER_SOURCE and re.search(rf"\b{fichier.stem}\b", code_lu):
+            morceaux.append(f"// {fichier.name}\n" + fichier.read_text(encoding="utf-8"))
+    return "\n\n".join(morceaux)
 # ================= LES PROMPTS =================
 
 def prompt_generation(code_source):
     return f"""Écris des tests JUnit 5 pour cette classe Java.
 Le test doit commencer par : package {PACKAGE};
 La classe de test doit s'appeler {NOM_TEST}.
-Réponds uniquement avec le code Java.
+Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java.
 
 {code_source}"""
 
@@ -122,7 +128,7 @@ Règles :
 - Ne modifie PAS la classe testée : elle est la référence.
 - Si un test attend une mauvaise valeur, corrige la valeur attendue.
 - Garde : package {PACKAGE}; et le nom {NOM_TEST}.
-- Réponds uniquement avec le code Java complet corrigé.
+- Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet corrigé.
 
 Classe testée :
 {code_source}
@@ -152,7 +158,7 @@ Règles :
 - Ne supprime AUCUN test existant, ajoute seulement.
 - Ne modifie PAS la classe testée.
 - Garde : package {PACKAGE}; et le nom {NOM_TEST}.
-- Réponds uniquement avec le code Java complet.
+- Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet.
 
 Classe testée :
 {code_source}
@@ -201,8 +207,10 @@ def afficher(mesure):
 
 # ================= LE PROGRAMME PRINCIPAL =================
 
-code_source = FICHIER_SOURCE.read_text(encoding="utf-8")
-
+code_source = code_lu
+dependances = trouver_dependances()
+if dependances:
+    code_source += "\n\nClasses utilisées par cette classe (pour information, ne pas les tester) :\n" + dependances
 # Étape 1 : des tests qui passent
 code_test = generer_tests_qui_passent(code_source)
 if code_test is None:
