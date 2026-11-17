@@ -1,20 +1,26 @@
 import csv
 import re
 import subprocess
+import time
 from pathlib import Path
 import sys
 
 from llm import demander_au_llm
 
-PROJET = Path("projet-cible")
-if len(sys.argv) != 2:
-    print("Usage : python agent_v5.py <chemin de la classe dans projet-cible>")
+if len(sys.argv) not in (3, 4):
+    print("Usage : python agent_v5.py <dossier_projet> <chemin_classe_dans_le_projet> [A|B|C]")
+    print("Exemple : python agent_v5.py projet-cible src/main/java/com/exemple/Calculatrice.java C")
     raise SystemExit
 
-FICHIER_SOURCE = PROJET / sys.argv[1]
+PROJET = Path(sys.argv[1])
+FICHIER_SOURCE = PROJET / sys.argv[2]
 code_lu = FICHIER_SOURCE.read_text(encoding="utf-8")
 
-PACKAGE = re.search(r"^package\s+([\w.]+);", code_lu, re.MULTILINE).group(1)
+trouve_package = re.search(r"^package\s+([\w.]+);", code_lu, re.MULTILINE)
+if trouve_package is None:
+    print(f"Erreur : pas de ligne 'package ...;' dans {FICHIER_SOURCE}. Classe dans le package par défaut non supportée.")
+    raise SystemExit(1)
+PACKAGE = trouve_package.group(1)
 NOM_CLASSE = FICHIER_SOURCE.stem
 NOM_TEST = NOM_CLASSE + "Test"
 FICHIER_TEST = PROJET / "src/test/java" / PACKAGE.replace(".", "/") / f"{NOM_TEST}.java"
@@ -25,8 +31,13 @@ FICHIER_TEST.parent.mkdir(parents=True, exist_ok=True)
 RAPPORT_JACOCO = PROJET / "target/site/jacoco/jacoco.csv"
 RAPPORT_PIT = PROJET / "target/pit-reports/mutations.csv"
 
-MAX_TENTATIVES = 3       # essais pour obtenir des tests qui passent
-MAX_AMELIORATIONS = 2    # essais pour tuer les mutants survivants
+MODES = {"A": (1, 0), "B": (3, 0), "C": (3, 2)}
+MODE = sys.argv[3].upper() if len(sys.argv) > 3 else "C"
+if MODE not in MODES:
+    print("Mode inconnu. Choisis A, B ou C.")
+    raise SystemExit
+MAX_TENTATIVES, MAX_AMELIORATIONS = MODES[MODE]
+print(f"Mode {MODE} : {MAX_TENTATIVES} tentative(s) de correction, {MAX_AMELIORATIONS} amélioration(s)")
 
 # Explication de chaque type de faux bug, pour aider l'IA
 EXPLICATIONS = {
@@ -56,11 +67,18 @@ def panne_environnement(sortie):
     return not any(signe in sortie for signe in SIGNES_ERREUR_DE_TESTS)
 
 def lancer_tests():
-    resultat = subprocess.run(
-        ["cmd", "/c", "mvnw.cmd", "clean", "test"],
-        cwd=PROJET, capture_output=True,
-        text=True, encoding="utf-8", errors="replace",
-    )
+    # Windows verrouille parfois target/ (IDE, antivirus) : on réessaie
+    # quelques fois avant de parler de panne d'environnement.
+    for essai in range(3):
+        resultat = subprocess.run(
+            ["cmd", "/c", "mvnw.cmd", "clean", "test"],
+            cwd=PROJET, capture_output=True,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        if "Failed to clean project" not in resultat.stdout:
+            break
+        print(f"⚠️ target/ verrouillé, nouvel essai dans 2s ({essai + 1}/3)...")
+        time.sleep(2)
     succes = resultat.returncode == 0
     if not succes and panne_environnement(resultat.stdout):
         print("\n🛑 Panne de l'environnement (pas une erreur dans les tests) :")
@@ -117,11 +135,32 @@ def lire_mutations():
     return 100 * tues / total, survivants
 
 def trouver_dependances():
-    """Code des classes du même dossier que la classe testée, si elle les utilise."""
-    morceaux = []
-    for fichier in FICHIER_SOURCE.parent.glob("*.java"):
-        if fichier != FICHIER_SOURCE and re.search(rf"\b{fichier.stem}\b", code_lu):
-            morceaux.append(f"// {fichier.name}\n" + fichier.read_text(encoding="utf-8"))
+    """Code des classes du projet utilisées par la classe testée (imports + même package)."""
+    MAX_FICHIERS = 6
+    MAX_CARACTERES = 12000
+    candidats = []
+
+    # 1) classes importées ("import a.b.C;") qui existent dans src/main/java
+    for nom in re.findall(r"^import\s+([\w.]+);", code_lu, re.MULTILINE):
+        fichier = PROJET / "src/main/java" / (nom.replace(".", "/") + ".java")
+        if fichier.is_file():
+            candidats.append(fichier)
+
+    # 2) classes du même package citées par leur nom
+    for fichier in sorted(FICHIER_SOURCE.parent.glob("*.java")):
+        if re.search(rf"\b{fichier.stem}\b", code_lu):
+            candidats.append(fichier)
+
+    morceaux, vus, total = [], {FICHIER_SOURCE.resolve()}, 0
+    for fichier in candidats:
+        if fichier.resolve() in vus:
+            continue
+        vus.add(fichier.resolve())
+        texte = f"// {fichier.name}\n" + fichier.read_text(encoding="utf-8")
+        if len(morceaux) >= MAX_FICHIERS or total + len(texte) > MAX_CARACTERES:
+            continue
+        morceaux.append(texte)
+        total += len(texte)
     return "\n\n".join(morceaux)
 # ================= LES PROMPTS =================
 
@@ -129,7 +168,7 @@ def prompt_generation(code_source):
     return f"""Écris des tests JUnit 5 pour cette classe Java.
 Le test doit commencer par : package {PACKAGE};
 La classe de test doit s'appeler {NOM_TEST}.
-Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java.
+Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java.
 
 {code_source}"""
 
@@ -141,7 +180,7 @@ Règles :
 - Ne modifie PAS la classe testée : elle est la référence.
 - Si un test attend une mauvaise valeur, corrige la valeur attendue.
 - Garde : package {PACKAGE}; et le nom {NOM_TEST}.
-- Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet corrigé.
+- Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet corrigé.
 
 Classe testée :
 {code_source}
@@ -171,7 +210,7 @@ Règles :
 - Ne supprime AUCUN test existant, ajoute seulement.
 - Ne modifie PAS la classe testée.
 - Garde : package {PACKAGE}; et le nom {NOM_TEST}.
-- Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet.
+- Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet.
 
 Classe testée :
 {code_source}
