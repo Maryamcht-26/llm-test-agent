@@ -59,7 +59,9 @@ def extraire_code(reponse):
 
 
 SIGNES_ERREUR_DE_TESTS = ("COMPILATION ERROR", "Compilation failure",
-                          "There are test failures", "Tests run:")
+                          "There are test failures", "Tests run:",
+                          "No tests were executed", "No tests matching pattern",
+                          "No tests to run")
 
 
 def panne_environnement(sortie):
@@ -71,7 +73,7 @@ def lancer_tests():
     # quelques fois avant de parler de panne d'environnement.
     for essai in range(3):
         resultat = subprocess.run(
-            ["cmd", "/c", "mvnw.cmd", "clean", "test"],
+            ["cmd", "/c", "mvnw.cmd", "clean", "test", f"-Dtest={NOM_TEST}"],
             cwd=PROJET, capture_output=True,
             text=True, encoding="utf-8", errors="replace",
         )
