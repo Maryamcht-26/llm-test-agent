@@ -2,10 +2,16 @@ import csv
 import re
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 import sys
 
 from llm import demander_au_llm
+
+DEBUT = time.perf_counter()
+FICHIER_RESULTATS = Path(__file__).resolve().parent / "resultats.csv"
+appels_llm = 0
+tentatives_utilisees = 0
 
 if len(sys.argv) not in (3, 4):
     print("Usage : python agent_v5.py <dossier_projet> <chemin_classe_dans_le_projet> [A|B|C]")
@@ -50,6 +56,33 @@ EXPLICATIONS = {
 
 
 # ================= OUTILS (déjà vus) =================
+
+def appeler_llm(prompt):
+    global appels_llm
+    appels_llm += 1
+    return demander_au_llm(prompt)
+
+
+def ecrire_resultat(tests_passent, mesure=None, score_initial=None):
+    """Ajoute une ligne à resultats.csv ; sans mesure, les scores restent vides."""
+    nouveau = not FICHIER_RESULTATS.exists()
+    scores = ["", "", "", ""]
+    if mesure is not None:
+        scores = [f"{v:.1f}" for v in (mesure["lignes"], mesure["branches"],
+                                       score_initial, mesure["score"])]
+    with open(FICHIER_RESULTATS, "a", encoding="utf-8", newline="") as fichier:
+        ecrivain = csv.writer(fichier)
+        if nouveau:
+            ecrivain.writerow(["date", "projet", "classe", "mode", "tests_passent",
+                               "tentatives_utilisees", "appels_llm", "couverture_lignes",
+                               "couverture_branches", "score_initial", "score_final",
+                               "temps_secondes"])
+        ecrivain.writerow([datetime.now().isoformat(sep=" ", timespec="seconds"),
+                           PROJET.resolve().name, NOM_CLASSE, MODE,
+                           "yes" if tests_passent else "no",
+                           tentatives_utilisees, appels_llm, *scores,
+                           f"{time.perf_counter() - DEBUT:.1f}"])
+
 
 def extraire_code(reponse):
     trouve = re.search(r"```(?:java)?\s*\n(.*?)```", reponse, re.DOTALL)
@@ -225,10 +258,12 @@ Tes tests actuels :
 
 def generer_tests_qui_passent(code_source):
     """Étape 1 : la boucle de correction. Renvoie le code du test, ou None."""
+    global tentatives_utilisees
     prompt = prompt_generation(code_source)
     for tentative in range(1, MAX_TENTATIVES + 1):
         print(f"\n--- Tentative {tentative}/{MAX_TENTATIVES} ---")
-        code_test = extraire_code(demander_au_llm(prompt))
+        tentatives_utilisees = tentative
+        code_test = extraire_code(appeler_llm(prompt))
         FICHIER_TEST.write_text(code_test, encoding="utf-8")
         succes, sortie = lancer_tests()
         if succes:
@@ -269,6 +304,7 @@ if dependances:
 code_test = generer_tests_qui_passent(code_source)
 if code_test is None:
     print(f"\n🛑 Abandon : toujours en échec après {MAX_TENTATIVES} tentatives.")
+    ecrire_resultat(False)
     raise SystemExit
 
 # Étape 2 : première mesure
@@ -276,6 +312,7 @@ print("\n📏 Mesure de la qualité...")
 mesure = mesurer()
 if mesure is None:
     print("⚠️ PIT n'a pas pu s'exécuter.")
+    ecrire_resultat(True)
     raise SystemExit
 afficher(mesure)
 score_initial = mesure["score"]
@@ -288,7 +325,7 @@ for essai in range(1, MAX_AMELIORATIONS + 1):
 
     print(f"\n--- Amélioration {essai}/{MAX_AMELIORATIONS} ---")
     prompt = prompt_amelioration(code_source, code_test, mesure["survivants"])
-    nouveau_test = extraire_code(demander_au_llm(prompt))
+    nouveau_test = extraire_code(appeler_llm(prompt))
     FICHIER_TEST.write_text(nouveau_test, encoding="utf-8")
 
     succes, _ = lancer_tests()
@@ -312,3 +349,4 @@ for essai in range(1, MAX_AMELIORATIONS + 1):
         FICHIER_TEST.write_text(code_test, encoding="utf-8")
 
 print(f"\n🏁 Score de mutation : {score_initial:.0f} % → {mesure['score']:.0f} %")
+ecrire_resultat(True, mesure, score_initial)
