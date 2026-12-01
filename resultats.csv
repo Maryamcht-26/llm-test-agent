@@ -1,0 +1,2 @@
+date,projet,classe,mode,tests_passent,tentatives_utilisees,appels_llm,couverture_lignes,couverture_branches,score_initial,score_final,temps_secondes
+2026-12-01 13:25:29,Java,GildedRose,A,yes,1,1,93.3,80.6,75.0,75.0,21.0
