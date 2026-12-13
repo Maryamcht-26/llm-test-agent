@@ -1,2 +1,8 @@
 date,projet,classe,mode,tests_passent,tentatives_utilisees,appels_llm,couverture_lignes,couverture_branches,score_initial,score_final,temps_secondes
 2026-12-01 13:25:29,Java,GildedRose,A,yes,1,1,93.3,80.6,75.0,75.0,21.0
+2026-12-01 13:44:45,Java,GildedRose,A,yes,1,1,100.0,97.2,88.9,88.9,18.0
+2026-12-01 13:45:24,Java,GildedRose,A,yes,1,1,100.0,88.9,83.3,83.3,18.3
+2026-12-01 13:46:03,Java,GildedRose,B,yes,1,1,100.0,91.7,86.1,86.1,18.6
+2026-12-01 13:46:42,Java,GildedRose,B,yes,1,1,100.0,86.1,80.6,80.6,18.6
+2026-12-01 13:47:21,Java,GildedRose,B,yes,1,1,100.0,97.2,91.7,91.7,18.0
+2026-12-01 14:48:55,Java,GildedRose,C,yes,1,3,100.0,91.7,86.1,86.1,51.6
