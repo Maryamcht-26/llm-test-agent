@@ -27,7 +27,7 @@ if trouve_package is None:
     print(f"Erreur : pas de ligne 'package ...;' dans {FICHIER_SOURCE}. Classe dans le package par défaut non supportée.")
     raise SystemExit(1)
 PACKAGE = trouve_package.group(1)
-NOM_CLASSE = FICHIER_SOURCE.stem
+NOM_CLASSE = FICHIER_SOURCE.stem   
 NOM_TEST = NOM_CLASSE + "Test"
 FICHIER_TEST = PROJET / "src/test/java" / PACKAGE.replace(".", "/") / f"{NOM_TEST}.java"
 FICHIER_TEST.parent.mkdir(parents=True, exist_ok=True)
@@ -85,11 +85,17 @@ def ecrire_resultat(tests_passent, mesure=None, score_initial=None):
 
 
 def extraire_code(reponse):
+    # Cas normal : le code est entre ``` au début et ``` à la fin
     trouve = re.search(r"```(?:java)?\s*\n(.*?)```", reponse, re.DOTALL)
     if trouve:
         return trouve.group(1).strip()
-    return reponse.strip()
 
+    # Cas d'une réponse coupée : un ``` au début, mais pas de ``` à la fin
+    texte = reponse.strip()
+    if texte.startswith("```"):
+        # On garde tout ce qui vient APRÈS la première ligne (```java)
+        texte = texte.split("\n", 1)[1] if "\n" in texte else ""
+    return texte.strip()
 
 SIGNES_ERREUR_DE_TESTS = ("COMPILATION ERROR", "Compilation failure",
                           "There are test failures", "Tests run:",
@@ -123,8 +129,22 @@ def lancer_tests():
     return succes, resultat.stdout
 
 def extraire_erreurs(sortie):
-    lignes = [ligne for ligne in sortie.splitlines() if "[ERROR]" in ligne]
-    return "\n".join(lignes[:40])
+    # Morceaux de lignes qui n'aident pas l'IA à corriger
+    bruit = ("Time elapsed", "Re-run Maven", "re-run Maven", "For more information",
+             "cwiki.apache.org", "See dump files", "surefire-reports")
+    lignes = []
+    for ligne in sortie.splitlines():
+        if "[ERROR]" not in ligne:
+            continue
+        # Sauter le bruit : temps des tests, conseils de Maven, lignes vides
+        if any(mot in ligne for mot in bruit) or ligne.strip() in ("[ERROR]", "[ERROR] -> [Help 1]"):
+            continue
+        # Enlever le dossier devant le nom du fichier
+        ligne = re.sub(r"/?(?<![A-Za-z])[A-Za-z]:[\\/](?:[^\\/:\n]+[\\/])*", "", ligne)
+        # Ne pas garder deux fois la même erreur
+        if ligne not in lignes:
+            lignes.append(ligne)
+    return "\n".join(lignes[:15])
 
 
 def lancer_pit():
@@ -172,7 +192,7 @@ def lire_mutations():
 def trouver_dependances():
     """Code des classes du projet utilisées par la classe testée (imports + même package)."""
     MAX_FICHIERS = 6
-    MAX_CARACTERES = 12000
+    MAX_CARACTERES = 9000
     candidats = []
 
     # 1) classes importées ("import a.b.C;") qui existent dans src/main/java
@@ -203,6 +223,7 @@ def prompt_generation(code_source):
     return f"""Écris des tests JUnit 5 pour cette classe Java.
 Le test doit commencer par : package {PACKAGE};
 La classe de test doit s'appeler {NOM_TEST}.
+Écris au maximum 10 tests courts et ciblés.
 Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java.
 
 {code_source}"""
@@ -212,6 +233,7 @@ def prompt_correction(code_source, code_test, erreurs):
     return f"""Tes tests JUnit 5 échouent. Corrige-les.
 
 Règles :
+- Écris au maximum 10 tests courts et ciblés.
 - Ne modifie PAS la classe testée : elle est la référence.
 - Si un test attend une mauvaise valeur, corrige la valeur attendue.
 - Garde : package {PACKAGE}; et le nom {NOM_TEST}.
@@ -243,6 +265,7 @@ Pense aux valeurs limites exactes.
 
 Règles :
 - Ne supprime AUCUN test existant, ajoute seulement.
+- Ajoute au maximum 5 nouveaux tests courts.
 - Ne modifie PAS la classe testée.
 - Garde : package {PACKAGE}; et le nom {NOM_TEST}.
 - Si la classe a des dépendances (repository, autre service), simule-les avec Mockito : @ExtendWith(MockitoExtension.class), @Mock et @InjectMocks. Réponds uniquement avec le code Java complet.
