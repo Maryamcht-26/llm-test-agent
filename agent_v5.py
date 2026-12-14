@@ -107,23 +107,31 @@ def panne_environnement(sortie):
     """Vrai si Maven a échoué pour une raison qui ne vient pas des tests."""
     return not any(signe in sortie for signe in SIGNES_ERREUR_DE_TESTS)
 
+def nettoyer_rapports():
+    """Supprime seulement les anciens résultats (pas tout target/)."""
+    for fichier in (PROJET / "target/jacoco.exec", RAPPORT_JACOCO, RAPPORT_PIT):
+        for essai in range(3):
+            try:
+                fichier.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(2)  # fichier occupé : on attend un peu
+        else:
+            print(f"\n🛑 Impossible de supprimer {fichier.name} (fichier bloqué par un autre programme).")
+            raise SystemExit(1)
+
+
 def lancer_tests():
-    # Windows verrouille parfois target/ (IDE, antivirus) : on réessaie
-    # quelques fois avant de parler de panne d'environnement.
-    for essai in range(3):
-        resultat = subprocess.run(
-            ["cmd", "/c", "mvnw.cmd", "clean", "test", f"-Dtest={NOM_TEST}"],
-            cwd=PROJET, capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
-        )
-        if "Failed to clean project" not in resultat.stdout:
-            break
-        print(f"⚠️ target/ verrouillé, nouvel essai dans 2s ({essai + 1}/3)...")
-        time.sleep(2)
+    nettoyer_rapports()
+    resultat = subprocess.run(
+        ["cmd", "/c", "mvnw.cmd", "test", f"-Dtest={NOM_TEST}"],
+        cwd=PROJET, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    )
     succes = resultat.returncode == 0
     if not succes and panne_environnement(resultat.stdout):
         print("\n🛑 Panne de l'environnement (pas une erreur dans les tests) :")
-        print(extraire_erreurs(resultat.stdout))
+        print(extraire_erreurs(resultat.stdout) or resultat.stderr[-500:])
         print("On arrête : l'IA ne peut pas corriger ça.")
         raise SystemExit(1)
     return succes, resultat.stdout
